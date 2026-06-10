@@ -1,0 +1,360 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>SVG Plant — grow, sway, wither, repeat</title>
+<style>
+  :root {
+    --bg-top: #0b1d2a;
+    --bg-bottom: #14323b;
+  }
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  html, body { height: 100%; }
+  body {
+    display: grid;
+    place-items: center;
+    background: linear-gradient(180deg, var(--bg-top) 0%, var(--bg-bottom) 100%);
+    overflow: hidden;
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  }
+  svg {
+    width: min(92vw, 78vh);
+    height: auto;
+    display: block;
+    filter: drop-shadow(0 18px 40px rgba(0,0,0,.45));
+  }
+  .hud {
+    position: fixed;
+    left: 16px;
+    bottom: 14px;
+    color: #9fc4b8;
+    opacity: .55;
+    font-size: 12px;
+    letter-spacing: .08em;
+    user-select: none;
+  }
+</style>
+</head>
+<body>
+
+<svg id="scene" viewBox="0 0 600 700" role="img" aria-label="Animated plant growing, swaying in the wind, withering and regrowing in a loop">
+  <defs>
+    <radialGradient id="glow" cx="50%" cy="38%" r="65%">
+      <stop offset="0%"  stop-color="#2b5a52" stop-opacity=".55"/>
+      <stop offset="60%" stop-color="#1b3f40" stop-opacity=".25"/>
+      <stop offset="100%" stop-color="#102830" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="stemGrad" x1="0" y1="1" x2="0" y2="0">
+      <stop offset="0%"  stop-color="#3c6b34"/>
+      <stop offset="100%" stop-color="#7fb95a"/>
+    </linearGradient>
+    <linearGradient id="leafGrad" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%"  stop-color="#4f8f3e"/>
+      <stop offset="100%" stop-color="#a8d96a"/>
+    </linearGradient>
+    <radialGradient id="groundGrad" cx="50%" cy="0%" r="90%">
+      <stop offset="0%"  stop-color="#23402f"/>
+      <stop offset="100%" stop-color="#142a26"/>
+    </radialGradient>
+  </defs>
+
+  <!-- backdrop glow -->
+  <rect x="0" y="0" width="600" height="700" fill="url(#glow)"/>
+
+  <!-- pollen / spores (continuous ambience) -->
+  <g id="pollen"></g>
+
+  <!-- ground -->
+  <ellipse cx="300" cy="640" rx="190" ry="26" fill="url(#groundGrad)"/>
+  <ellipse cx="300" cy="636" rx="120" ry="14" fill="#0e201d" opacity=".55"/>
+
+  <!-- plant -->
+  <g id="plant">
+    <path id="stem" fill="none" stroke="url(#stemGrad)" stroke-linecap="round" stroke-linejoin="round"/>
+    <g id="leaves"></g>
+    <g id="flower"></g>
+  </g>
+</svg>
+
+<div class="hud">grow &middot; sway &middot; wither &middot; loop</div>
+
+<script>
+(() => {
+  "use strict";
+  const SVG_NS = "http://www.w3.org/2000/svg";
+  const $ = id => document.getElementById(id);
+
+  // ---------- timeline ----------
+  const CYCLE = 16;           // seconds per full loop
+  const P_GROW   = [0.00, 0.40];
+  const P_SWAY   = [0.40, 0.76];
+  const P_WITHER = [0.76, 0.94];
+  // 0.94 .. 1.00 : rest (bare ground) -> seamless loop point
+
+  const clamp01 = v => v < 0 ? 0 : v > 1 ? 1 : v;
+  const phase = (t, [a, b]) => clamp01((t - a) / (b - a));
+  const easeInOutCubic = x => x < .5 ? 4*x*x*x : 1 - Math.pow(-2*x + 2, 3) / 2;
+  const easeOutBack = x => { const c = 1.70158; return 1 + (c+1)*Math.pow(x-1,3) + c*Math.pow(x-1,2); };
+  const easeInCubic = x => x*x*x;
+
+  // ---------- wind (continuous in absolute time, plant-independent) ----------
+  function wind(time, seed = 0) {
+    return Math.sin(time * 1.35 + seed) * 0.55
+         + Math.sin(time * 2.93 + seed * 1.7 + 1.3) * 0.28
+         + Math.sin(time * 0.57 + seed * 0.6 + 4.1) * 0.17;
+  }
+
+  // ---------- stem (kinematic chain) ----------
+  const ROOT = { x: 300, y: 632 };
+  const SEGS = 26;
+  const TOTAL_LEN = 360;
+  const SEG_LEN = TOTAL_LEN / SEGS;
+
+  // fixed gentle intrinsic curve (deterministic -> identical every cycle)
+  const baseCurve = Array.from({ length: SEGS }, (_, i) =>
+    Math.sin(i * 0.9 + 2.1) * 0.035 + Math.sin(i * 0.31 + 0.4) * 0.02
+  );
+
+  // computed every frame: stem spine points + per-point tangent angle
+  const pts = [];      // {x, y, ang}
+  function buildStem(grownLen, time, wither) {
+    pts.length = 0;
+    let x = ROOT.x, y = ROOT.y;
+    let ang = -Math.PI / 2;                       // straight up
+    pts.push({ x, y, ang });
+
+    const full = Math.floor(grownLen / SEG_LEN);
+    const rem  = grownLen - full * SEG_LEN;
+
+    for (let i = 0; i < SEGS; i++) {
+      const tipness = Math.pow((i + 1) / SEGS, 1.6);     // tip bends more
+      const sway = wind(time, i * 0.18) * 0.045 * tipness;
+      const droop = wither * 0.12 * tipness;             // wilt to the side
+      ang += baseCurve[i] + sway + droop;
+
+      let len = 0;
+      if (i < full) len = SEG_LEN;
+      else if (i === full) len = rem;
+      else break;
+
+      x += Math.cos(ang) * len;
+      y += Math.sin(ang) * len;
+      pts.push({ x, y, ang });
+    }
+  }
+
+  function stemPathData() {
+    if (pts.length < 2) return "";
+    let d = `M ${pts[0].x.toFixed(2)} ${pts[0].y.toFixed(2)}`;
+    for (let i = 1; i < pts.length; i++)
+      d += ` L ${pts[i].x.toFixed(2)} ${pts[i].y.toFixed(2)}`;
+    return d;
+  }
+
+  // point at arclength s along current stem
+  function pointAt(s) {
+    const idx = s / SEG_LEN;
+    const i = Math.min(Math.floor(idx), pts.length - 2);
+    if (i < 0) return pts[0];
+    const f = clamp01(idx - i);
+    const a = pts[i], b = pts[i + 1];
+    return {
+      x: a.x + (b.x - a.x) * f,
+      y: a.y + (b.y - a.y) * f,
+      ang: b.ang
+    };
+  }
+
+  // ---------- leaves ----------
+  // each leaf: position along stem, side, size; spring state {open, vel}
+  const LEAF_DEFS = [
+    { s: 0.14, side: -1, size: 86 },
+    { s: 0.22, side:  1, size: 96 },
+    { s: 0.31, side: -1, size: 100 },
+    { s: 0.40, side:  1, size: 94 },
+    { s: 0.49, side: -1, size: 84 },
+    { s: 0.58, side:  1, size: 74 },
+    { s: 0.67, side: -1, size: 62 },
+    { s: 0.76, side:  1, size: 50 },
+    { s: 0.85, side: -1, size: 38 },
+    { s: 0.92, side:  1, size: 28 },
+  ];
+
+  const leavesGroup = $("leaves");
+  const leaves = LEAF_DEFS.map(def => {
+    const g = document.createElementNS(SVG_NS, "g");
+    const blade = document.createElementNS(SVG_NS, "path");
+    blade.setAttribute("fill", "url(#leafGrad)");
+    blade.setAttribute("stroke", "#2f5d28");
+    blade.setAttribute("stroke-width", "1.4");
+    blade.setAttribute("stroke-linejoin", "round");
+    const rib = document.createElementNS(SVG_NS, "path");
+    rib.setAttribute("fill", "none");
+    rib.setAttribute("stroke", "#39702c");
+    rib.setAttribute("stroke-width", "1.6");
+    rib.setAttribute("stroke-linecap", "round");
+    g.append(blade, rib);
+    g.style.display = "none";
+    leavesGroup.appendChild(g);
+    return { ...def, g, blade, rib, open: 0, vel: 0, born: false };
+  });
+
+  // leaf blade path in local coords: base at (0,0), tip at (100,0).
+  // "open" morphs width (unfurl) — starts as a furled sliver.
+  function leafPath(open) {
+    const w = 26 * open;                  // half-width
+    const c = 1 - open;                   // curl pulls tip down when furled
+    const tipY = 14 * c;
+    return `M 0 0
+            C ${28} ${-w * 0.78} ${66} ${-w} 100 ${tipY}
+            C ${66} ${w} ${28} ${w * 0.78} 0 0 Z`;
+  }
+  function ribPath(open) {
+    const tipY = 14 * (1 - open);
+    return `M 4 0 Q 55 ${tipY * 0.6} 96 ${tipY}`;
+  }
+
+  // damped spring integrator (springy unfurl with overshoot)
+  function springStep(leaf, target, dt) {
+    const K = 42, D = 5.5;                 // stiffness / damping (underdamped)
+    const acc = K * (target - leaf.open) - D * leaf.vel;
+    leaf.vel += acc * dt;
+    leaf.open += leaf.vel * dt;
+  }
+
+  // ---------- flower ----------
+  const flowerGroup = $("flower");
+  const PETALS = 6;
+  const petals = [];
+  for (let k = 0; k < PETALS; k++) {
+    const e = document.createElementNS(SVG_NS, "ellipse");
+    e.setAttribute("fill", k % 2 ? "#f3a6c0" : "#f7c4d6");
+    e.setAttribute("stroke", "#d97aa0");
+    e.setAttribute("stroke-width", "1");
+    flowerGroup.appendChild(e);
+    petals.push(e);
+  }
+  const flowerCore = document.createElementNS(SVG_NS, "circle");
+  flowerCore.setAttribute("fill", "#f5d76e");
+  flowerCore.setAttribute("stroke", "#cfa83a");
+  flowerCore.setAttribute("stroke-width", "1.2");
+  flowerGroup.appendChild(flowerCore);
+  const bloom = { v: 0, vel: 0 };
+
+  // ---------- pollen ambience (continuous, loop-independent) ----------
+  const pollenGroup = $("pollen");
+  const POLLEN = 14;
+  const motes = [];
+  for (let k = 0; k < POLLEN; k++) {
+    const c = document.createElementNS(SVG_NS, "circle");
+    c.setAttribute("r", (0.9 + (k % 3) * 0.6).toFixed(1));
+    c.setAttribute("fill", "#cfe8b0");
+    pollenGroup.appendChild(c);
+    motes.push({ el: c, seed: k * 7.31 });
+  }
+
+  // ---------- main loop ----------
+  const stemEl = $("stem");
+  let last = performance.now();
+
+  function frame(now) {
+    const dt = Math.min((now - last) / 1000, 0.05);
+    last = now;
+    const time = now / 1000;
+    const t = (time % CYCLE) / CYCLE;          // master loop phase 0..1
+
+    const grow   = easeInOutCubic(phase(t, P_GROW));
+    const wither = easeInCubic(phase(t, P_WITHER));
+    const alive  = 1 - wither;                  // 1 -> 0 during wither
+    const inSway = t >= P_SWAY[0] && t < P_WITHER[1];
+
+    // --- stem ---
+    const grownLen = TOTAL_LEN * grow * alive;
+    buildStem(grownLen, time, wither);
+    stemEl.setAttribute("d", stemPathData());
+    stemEl.setAttribute("stroke-width", (7.5 * Math.max(grow * alive, 0.001)).toFixed(2));
+    stemEl.style.opacity = grownLen > 0.5 ? 1 : 0;
+
+    // --- leaves ---
+    for (const leaf of leaves) {
+      const myLen = leaf.s * TOTAL_LEN;
+      const exists = grownLen > myLen + 2;
+
+      if (!exists) {
+        leaf.g.style.display = "none";
+        leaf.open = 0; leaf.vel = 0; leaf.born = false;
+        continue;
+      }
+      if (!leaf.born) { leaf.born = true; leaf.vel = 2.2; } // pop on sprout
+
+      // spring toward open while alive; deterministic close while withering
+      springStep(leaf, 1, dt);
+      const open = clamp01(leaf.open) * alive;
+      if (open <= 0.001) { leaf.g.style.display = "none"; continue; }
+      leaf.g.style.display = "";
+
+      const p = pointAt(myLen);
+      const tangentDeg = p.ang * 180 / Math.PI;
+
+      // leaf angle: starts hugging the stem, springs outward as it opens
+      const spread = leaf.side * (78 - 42 * easeOutBack(clamp01(leaf.open)));
+      const flutter = wind(time, leaf.s * 9.7) * (5 + 7 * leaf.s) * open;
+      const droop = wither * 55 * leaf.side;    // sag down while wilting
+      const rot = tangentDeg + spread + flutter + droop;
+
+      const sc = (leaf.size / 100) * (0.25 + 0.75 * open);
+      leaf.g.setAttribute("transform",
+        `translate(${p.x.toFixed(2)} ${p.y.toFixed(2)}) rotate(${rot.toFixed(2)}) scale(${sc.toFixed(3)})`);
+      leaf.blade.setAttribute("d", leafPath(open));
+      leaf.rib.setAttribute("d", ribPath(open));
+      leaf.g.style.opacity = (0.35 + 0.65 * open).toFixed(3);
+    }
+
+    // --- flower (blooms at the tip during sway) ---
+    {
+      const target = inSway ? 1 : 0;
+      const K = 26, D = 4.6;
+      bloom.vel += (K * (target - bloom.v) - D * bloom.vel) * dt;
+      bloom.v += bloom.vel * dt;
+      const b = clamp01(bloom.v) * alive * grow;
+
+      if (b > 0.01 && pts.length > 1) {
+        flowerGroup.style.display = "";
+        const tip = pts[pts.length - 1];
+        const spin = wind(time, 3.3) * 9;
+        flowerGroup.setAttribute("transform",
+          `translate(${tip.x.toFixed(2)} ${tip.y.toFixed(2)}) rotate(${spin.toFixed(2)})`);
+        for (let k = 0; k < PETALS; k++) {
+          const a = (k / PETALS) * Math.PI * 2;
+          const r = 13 * b;
+          petals[k].setAttribute("cx", (Math.cos(a) * r).toFixed(2));
+          petals[k].setAttribute("cy", (Math.sin(a) * r).toFixed(2));
+          petals[k].setAttribute("rx", (11 * b).toFixed(2));
+          petals[k].setAttribute("ry", (5.5 * b).toFixed(2));
+          petals[k].setAttribute("transform", `rotate(${(a * 180 / Math.PI).toFixed(1)} ${(Math.cos(a) * r).toFixed(2)} ${(Math.sin(a) * r).toFixed(2)})`);
+        }
+        flowerCore.setAttribute("r", (5.5 * b).toFixed(2));
+      } else {
+        flowerGroup.style.display = "none";
+      }
+    }
+
+    // --- pollen ---
+    for (const m of motes) {
+      const u = (time * 0.05 + m.seed * 0.123) % 1;
+      const x = 300 + Math.sin(time * 0.21 + m.seed) * 250;
+      const y = 680 - u * 660;
+      m.el.setAttribute("cx", x.toFixed(1));
+      m.el.setAttribute("cy", y.toFixed(1));
+      m.el.setAttribute("opacity", (Math.sin(u * Math.PI) * 0.35).toFixed(3));
+    }
+
+    requestAnimationFrame(frame);
+  }
+
+  requestAnimationFrame(frame);
+})();
+</script>
+</body>
+</html>

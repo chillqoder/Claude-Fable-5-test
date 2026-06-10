@@ -1,0 +1,687 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Low-Poly Mage</title>
+<style>
+  html, body {
+    margin: 0;
+    padding: 0;
+    overflow: hidden;
+    background: #14091f;
+    font-family: "Segoe UI", system-ui, sans-serif;
+  }
+  #ui {
+    position: fixed;
+    bottom: 24px;
+    left: 50%;
+    transform: translateX(-50%);
+    z-index: 10;
+    text-align: center;
+    user-select: none;
+  }
+  #castBtn {
+    background: linear-gradient(135deg, #7b2ff7, #00e5ff);
+    border: none;
+    color: #fff;
+    font-size: 16px;
+    font-weight: 600;
+    letter-spacing: 1px;
+    padding: 12px 28px;
+    border-radius: 999px;
+    cursor: pointer;
+    box-shadow: 0 0 18px rgba(0, 229, 255, 0.45);
+    transition: transform 0.15s ease, box-shadow 0.15s ease;
+  }
+  #castBtn:hover { transform: scale(1.06); box-shadow: 0 0 28px rgba(0,229,255,0.7); }
+  #castBtn:active { transform: scale(0.96); }
+  #hint {
+    color: rgba(255,255,255,0.55);
+    font-size: 12px;
+    margin-top: 8px;
+  }
+</style>
+</head>
+<body>
+<div id="ui">
+  <button id="castBtn">CAST MAGIC</button>
+  <div id="hint">Click button or press SPACE — drag to orbit</div>
+</div>
+
+<script type="importmap">
+{
+  "imports": {
+    "three": "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js"
+  }
+}
+</script>
+
+<script type="module">
+import * as THREE from 'three';
+
+/* ============================================================
+   Scene / Renderer / Camera
+============================================================ */
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x14091f);
+scene.fog = new THREE.Fog(0x14091f, 12, 30);
+
+const camera = new THREE.PerspectiveCamera(50, innerWidth / innerHeight, 0.1, 100);
+camera.position.set(0, 2.6, 7);
+
+const renderer = new THREE.WebGLRenderer({ antialias: true });
+renderer.setSize(innerWidth, innerHeight);
+renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+renderer.shadowMap.enabled = true;
+renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+document.body.appendChild(renderer.domElement);
+
+/* ============================================================
+   Palette
+============================================================ */
+const PALETTE = {
+  robeDark:   0x3b1d6e,
+  robeMid:    0x5a2ea6,
+  robeLight:  0x7b3ff2,
+  hat:        0x2c1457,
+  hatBand:    0x00e5ff,
+  skin:       0xf2c9a0,
+  beard:      0xe8e6ef,
+  staffWood:  0x6e4a2f,
+  orb:        0x00e5ff,
+  ground:     0x241440,
+  rock:       0x37245e
+};
+
+function flatMat(color, opts = {}) {
+  return new THREE.MeshStandardMaterial({
+    color, flatShading: true, roughness: 0.85, metalness: 0.05, ...opts
+  });
+}
+
+/* ============================================================
+   Lighting
+============================================================ */
+scene.add(new THREE.AmbientLight(0x8866cc, 0.45));
+
+const keyLight = new THREE.DirectionalLight(0xfff2e0, 1.4);
+keyLight.position.set(4, 7, 4);
+keyLight.castShadow = true;
+keyLight.shadow.mapSize.set(2048, 2048);
+keyLight.shadow.camera.left = -8;
+keyLight.shadow.camera.right = 8;
+keyLight.shadow.camera.top = 8;
+keyLight.shadow.camera.bottom = -8;
+scene.add(keyLight);
+
+const rimLight = new THREE.DirectionalLight(0x00e5ff, 0.7);
+rimLight.position.set(-5, 3, -4);
+scene.add(rimLight);
+
+// Glowing point light attached near the staff orb (updated each frame)
+const orbLight = new THREE.PointLight(0x00e5ff, 1.6, 8, 2);
+scene.add(orbLight);
+
+/* ============================================================
+   Floor
+============================================================ */
+const floorGeo = new THREE.CircleGeometry(14, 28);
+// displace vertices slightly for a low-poly terrain feel
+{
+  const pos = floorGeo.attributes.position;
+  for (let i = 0; i < pos.count; i++) {
+    const x = pos.getX(i), y = pos.getY(i);
+    const d = Math.hypot(x, y);
+    if (d > 2.2) pos.setZ(i, (Math.sin(x * 1.7) + Math.cos(y * 2.3)) * 0.12 * Math.min(1, (d - 2.2) / 4));
+  }
+  floorGeo.computeVertexNormals();
+}
+const floor = new THREE.Mesh(floorGeo, flatMat(PALETTE.ground, { roughness: 1 }));
+floor.rotation.x = -Math.PI / 2;
+floor.receiveShadow = true;
+scene.add(floor);
+
+// Decorative low-poly rocks
+const rockGeo = new THREE.DodecahedronGeometry(1, 0);
+for (let i = 0; i < 9; i++) {
+  const rock = new THREE.Mesh(rockGeo, flatMat(PALETTE.rock));
+  const a = (i / 9) * Math.PI * 2 + Math.random() * 0.6;
+  const r = 5.5 + Math.random() * 5;
+  const s = 0.25 + Math.random() * 0.55;
+  rock.position.set(Math.cos(a) * r, s * 0.4, Math.sin(a) * r);
+  rock.scale.set(s, s * (0.6 + Math.random() * 0.6), s);
+  rock.rotation.set(Math.random(), Math.random() * Math.PI, Math.random());
+  rock.castShadow = rock.receiveShadow = true;
+  scene.add(rock);
+}
+
+// Magic circle on the ground
+const circle = new THREE.Mesh(
+  new THREE.RingGeometry(1.55, 1.7, 48),
+  new THREE.MeshBasicMaterial({ color: 0x00e5ff, transparent: true, opacity: 0.25, side: THREE.DoubleSide })
+);
+circle.rotation.x = -Math.PI / 2;
+circle.position.y = 0.02;
+scene.add(circle);
+
+/* ============================================================
+   Mage — procedural build from primitives
+============================================================ */
+const mage = new THREE.Group();
+scene.add(mage);
+
+function addShadow(mesh) {
+  mesh.castShadow = true;
+  mesh.receiveShadow = true;
+  return mesh;
+}
+
+// --- Torso group (breathes) ---
+const torso = new THREE.Group();
+torso.position.y = 1.05;
+mage.add(torso);
+
+// Robe body: cone for a flowing silhouette
+const robe = addShadow(new THREE.Mesh(
+  new THREE.ConeGeometry(0.85, 1.9, 9, 3),
+  flatMat(PALETTE.robeMid)
+));
+robe.position.y = -0.1;
+torso.add(robe);
+
+// Robe lower trim
+const trim = addShadow(new THREE.Mesh(
+  new THREE.ConeGeometry(0.92, 0.35, 9, 1, true),
+  flatMat(PALETTE.robeDark)
+));
+trim.position.y = -0.9;
+torso.add(trim);
+
+// Chest / shoulders block
+const chest = addShadow(new THREE.Mesh(
+  new THREE.BoxGeometry(0.85, 0.55, 0.55),
+  flatMat(PALETTE.robeLight)
+));
+chest.position.y = 0.72;
+torso.add(chest);
+
+// Shoulder pads
+for (const side of [-1, 1]) {
+  const pad = addShadow(new THREE.Mesh(
+    new THREE.SphereGeometry(0.24, 6, 5),
+    flatMat(PALETTE.robeDark)
+  ));
+  pad.position.set(side * 0.5, 0.92, 0);
+  pad.scale.set(1, 0.75, 1);
+  torso.add(pad);
+}
+
+// Belt
+const belt = addShadow(new THREE.Mesh(
+  new THREE.CylinderGeometry(0.5, 0.55, 0.14, 9),
+  flatMat(PALETTE.hatBand, { emissive: 0x00424d, roughness: 0.5 })
+));
+belt.position.y = 0.32;
+torso.add(belt);
+
+// --- Head group ---
+const head = new THREE.Group();
+head.position.y = 1.25;
+torso.add(head);
+
+const skull = addShadow(new THREE.Mesh(
+  new THREE.SphereGeometry(0.34, 7, 6),
+  flatMat(PALETTE.skin)
+));
+head.add(skull);
+
+// Nose
+const nose = addShadow(new THREE.Mesh(
+  new THREE.ConeGeometry(0.07, 0.18, 4),
+  flatMat(PALETTE.skin)
+));
+nose.rotation.x = Math.PI / 2;
+nose.position.set(0, -0.02, 0.36);
+head.add(nose);
+
+// Eyes (glowing cyan)
+const eyeMat = new THREE.MeshBasicMaterial({ color: 0x00e5ff });
+for (const side of [-1, 1]) {
+  const eye = new THREE.Mesh(new THREE.SphereGeometry(0.045, 5, 4), eyeMat);
+  eye.position.set(side * 0.13, 0.07, 0.3);
+  head.add(eye);
+}
+
+// Beard: cone hanging from the chin
+const beard = addShadow(new THREE.Mesh(
+  new THREE.ConeGeometry(0.21, 0.62, 6),
+  flatMat(PALETTE.beard)
+));
+beard.rotation.x = Math.PI;       // point downward
+beard.position.set(0, -0.42, 0.16);
+head.add(beard);
+
+// --- Hat group (slight bobbing of the floppy tip) ---
+const hat = new THREE.Group();
+hat.position.y = 0.22;
+head.add(hat);
+
+const brim = addShadow(new THREE.Mesh(
+  new THREE.CylinderGeometry(0.62, 0.68, 0.07, 9),
+  flatMat(PALETTE.hat)
+));
+hat.add(brim);
+
+const hatCone = addShadow(new THREE.Mesh(
+  new THREE.ConeGeometry(0.42, 0.95, 9),
+  flatMat(PALETTE.hat)
+));
+hatCone.position.y = 0.5;
+hat.add(hatCone);
+
+const hatBand = addShadow(new THREE.Mesh(
+  new THREE.CylinderGeometry(0.4, 0.45, 0.1, 9),
+  flatMat(PALETTE.hatBand, { emissive: 0x00424d, roughness: 0.5 })
+));
+hatBand.position.y = 0.1;
+hat.add(hatBand);
+
+// Floppy bent tip
+const hatTip = addShadow(new THREE.Mesh(
+  new THREE.ConeGeometry(0.13, 0.42, 7),
+  flatMat(PALETTE.hat)
+));
+hatTip.position.set(0.1, 1.08, 0);
+hatTip.rotation.z = -0.85;
+hat.add(hatTip);
+
+// --- Arms ---
+// Left arm: rests at side
+const leftArm = new THREE.Group();
+leftArm.position.set(-0.5, 0.85, 0);
+torso.add(leftArm);
+
+const leftSleeve = addShadow(new THREE.Mesh(
+  new THREE.ConeGeometry(0.18, 0.85, 6),
+  flatMat(PALETTE.robeMid)
+));
+leftSleeve.rotation.x = Math.PI;
+leftSleeve.position.y = -0.42;
+leftArm.add(leftSleeve);
+leftArm.rotation.z = 0.25;
+
+const leftHand = addShadow(new THREE.Mesh(
+  new THREE.SphereGeometry(0.11, 6, 5),
+  flatMat(PALETTE.skin)
+));
+leftHand.position.y = -0.85;
+leftArm.add(leftHand);
+
+// Right arm: holds the staff (pivot at shoulder so it can raise to cast)
+const rightArm = new THREE.Group();
+rightArm.position.set(0.5, 0.85, 0);
+torso.add(rightArm);
+
+const rightSleeve = addShadow(new THREE.Mesh(
+  new THREE.ConeGeometry(0.18, 0.85, 6),
+  flatMat(PALETTE.robeMid)
+));
+rightSleeve.rotation.x = Math.PI;
+rightSleeve.position.y = -0.42;
+rightArm.add(rightSleeve);
+
+const rightHand = addShadow(new THREE.Mesh(
+  new THREE.SphereGeometry(0.11, 6, 5),
+  flatMat(PALETTE.skin)
+));
+rightHand.position.y = -0.85;
+rightArm.add(rightHand);
+
+rightArm.rotation.z = -0.35; // base pose, holding staff out to the side
+
+// --- Staff (attached to right hand) ---
+const staff = new THREE.Group();
+staff.position.y = -0.85; // at the hand
+rightArm.add(staff);
+
+const staffPole = addShadow(new THREE.Mesh(
+  new THREE.CylinderGeometry(0.045, 0.06, 2.5, 6),
+  flatMat(PALETTE.staffWood)
+));
+staffPole.position.y = 0.45;
+staff.add(staffPole);
+
+// Claw prongs holding the orb
+for (let i = 0; i < 3; i++) {
+  const prong = addShadow(new THREE.Mesh(
+    new THREE.ConeGeometry(0.045, 0.3, 4),
+    flatMat(PALETTE.staffWood)
+  ));
+  const a = (i / 3) * Math.PI * 2;
+  prong.position.set(Math.cos(a) * 0.12, 1.78, Math.sin(a) * 0.12);
+  prong.rotation.set(Math.sin(a) * 0.45, 0, -Math.cos(a) * 0.45);
+  staff.add(prong);
+}
+
+// Glowing orb
+const orbMat = new THREE.MeshStandardMaterial({
+  color: PALETTE.orb,
+  emissive: PALETTE.orb,
+  emissiveIntensity: 1.4,
+  flatShading: true,
+  roughness: 0.2
+});
+const orb = new THREE.Mesh(new THREE.IcosahedronGeometry(0.17, 0), orbMat);
+orb.position.y = 1.95;
+staff.add(orb);
+
+// soft glow sprite around orb
+const glowTex = makeGlowTexture();
+const glowSprite = new THREE.Sprite(new THREE.SpriteMaterial({
+  map: glowTex, color: 0x00e5ff, transparent: true, opacity: 0.65,
+  blending: THREE.AdditiveBlending, depthWrite: false
+}));
+glowSprite.scale.set(1.1, 1.1, 1);
+glowSprite.position.copy(orb.position);
+staff.add(glowSprite);
+
+function makeGlowTexture() {
+  const c = document.createElement('canvas');
+  c.width = c.height = 64;
+  const ctx = c.getContext('2d');
+  const g = ctx.createRadialGradient(32, 32, 0, 32, 32, 32);
+  g.addColorStop(0, 'rgba(255,255,255,1)');
+  g.addColorStop(0.25, 'rgba(0,229,255,0.8)');
+  g.addColorStop(1, 'rgba(0,229,255,0)');
+  ctx.fillStyle = g;
+  ctx.fillRect(0, 0, 64, 64);
+  return new THREE.CanvasTexture(c);
+}
+
+/* ============================================================
+   Particle system — magic casting
+============================================================ */
+const MAX_PARTICLES = 400;
+const particleGeo = new THREE.BufferGeometry();
+const pPositions = new Float32Array(MAX_PARTICLES * 3);
+const pColors = new Float32Array(MAX_PARTICLES * 3);
+const pSizes = new Float32Array(MAX_PARTICLES);
+particleGeo.setAttribute('position', new THREE.BufferAttribute(pPositions, 3));
+particleGeo.setAttribute('color', new THREE.BufferAttribute(pColors, 3));
+particleGeo.setAttribute('size', new THREE.BufferAttribute(pSizes, 1));
+
+const particleMat = new THREE.PointsMaterial({
+  size: 0.14,
+  map: glowTex,
+  vertexColors: true,
+  transparent: true,
+  blending: THREE.AdditiveBlending,
+  depthWrite: false,
+  sizeAttenuation: true
+});
+const particles = new THREE.Points(particleGeo, particleMat);
+particles.frustumCulled = false;
+scene.add(particles);
+
+// particle pool
+const pool = [];
+for (let i = 0; i < MAX_PARTICLES; i++) {
+  pool.push({
+    alive: false, life: 0, maxLife: 1,
+    pos: new THREE.Vector3(), vel: new THREE.Vector3(),
+    color: new THREE.Color(), size: 1, gravity: 0, swirl: 0
+  });
+}
+
+const COLOR_CYAN = new THREE.Color(0x00e5ff);
+const COLOR_PURPLE = new THREE.Color(0xb14bff);
+const COLOR_WHITE = new THREE.Color(0xffffff);
+
+function spawnParticle(origin, opts = {}) {
+  const p = pool.find(p => !p.alive);
+  if (!p) return;
+  p.alive = true;
+  p.life = 0;
+  p.maxLife = opts.maxLife ?? (0.6 + Math.random() * 0.8);
+  p.pos.copy(origin);
+  const sp = opts.speed ?? 1;
+  p.vel.set(
+    (Math.random() - 0.5) * sp,
+    (Math.random() - 0.2) * sp,
+    (Math.random() - 0.5) * sp
+  );
+  if (opts.vel) p.vel.copy(opts.vel);
+  p.gravity = opts.gravity ?? -0.4;
+  p.swirl = opts.swirl ?? 0;
+  p.size = opts.size ?? (0.5 + Math.random());
+  p.color.copy(opts.color ?? (Math.random() < 0.6 ? COLOR_CYAN : COLOR_PURPLE));
+  return p;
+}
+
+const orbWorldPos = new THREE.Vector3();
+
+function updateParticles(dt, t) {
+  let i = 0;
+  for (const p of pool) {
+    if (p.alive) {
+      p.life += dt;
+      if (p.life >= p.maxLife) { p.alive = false; continue; }
+      const k = p.life / p.maxLife;
+      // swirl around orb axis
+      if (p.swirl !== 0) {
+        const dx = p.pos.x - orbWorldPos.x;
+        const dz = p.pos.z - orbWorldPos.z;
+        p.vel.x += -dz * p.swirl * dt * 6;
+        p.vel.z += dx * p.swirl * dt * 6;
+      }
+      p.vel.y += p.gravity * dt;
+      p.pos.addScaledVector(p.vel, dt);
+
+      const fade = 1 - k;
+      pPositions[i * 3] = p.pos.x;
+      pPositions[i * 3 + 1] = p.pos.y;
+      pPositions[i * 3 + 2] = p.pos.z;
+      pColors[i * 3] = p.color.r * fade;
+      pColors[i * 3 + 1] = p.color.g * fade;
+      pColors[i * 3 + 2] = p.color.b * fade;
+      i++;
+    }
+  }
+  particleGeo.setDrawRange(0, i);
+  particleGeo.attributes.position.needsUpdate = true;
+  particleGeo.attributes.color.needsUpdate = true;
+}
+
+/* ============================================================
+   Casting state machine
+============================================================ */
+let castState = 'idle';   // idle | windup | burst | recover
+let castTimer = 0;
+
+function startCast() {
+  if (castState === 'idle') {
+    castState = 'windup';
+    castTimer = 0;
+  }
+}
+
+document.getElementById('castBtn').addEventListener('click', startCast);
+addEventListener('keydown', e => { if (e.code === 'Space') { e.preventDefault(); startCast(); } });
+
+function easeOutCubic(x) { return 1 - Math.pow(1 - x, 3); }
+function easeInOut(x) { return x < 0.5 ? 2 * x * x : 1 - Math.pow(-2 * x + 2, 2) / 2; }
+
+const BASE_ARM_Z = -0.35;
+const CAST_ARM_Z = -2.2;   // arm raised high
+const BASE_ARM_X = 0;
+const CAST_ARM_X = -0.2;
+
+function updateCast(dt, t) {
+  castTimer += dt;
+
+  if (castState === 'windup') {
+    const k = Math.min(castTimer / 0.7, 1);
+    const e = easeInOut(k);
+    rightArm.rotation.z = THREE.MathUtils.lerp(BASE_ARM_Z, CAST_ARM_Z, e);
+    rightArm.rotation.x = THREE.MathUtils.lerp(BASE_ARM_X, CAST_ARM_X, e);
+    orbMat.emissiveIntensity = 1.4 + e * 2.5;
+    orbLight.intensity = 1.6 + e * 4;
+    glowSprite.scale.setScalar(1.1 + e * 0.9);
+
+    // charging particles spiral inward toward the orb
+    if (Math.random() < 0.85) {
+      const a = Math.random() * Math.PI * 2;
+      const r = 0.7 + Math.random() * 0.5;
+      const start = orbWorldPos.clone().add(new THREE.Vector3(Math.cos(a) * r, (Math.random() - 0.5) * 0.8, Math.sin(a) * r));
+      const vel = orbWorldPos.clone().sub(start).multiplyScalar(2.2);
+      spawnParticle(start, { vel, gravity: 0, maxLife: 0.45, size: 0.6, swirl: 1.5 });
+    }
+
+    if (k >= 1) { castState = 'burst'; castTimer = 0; }
+
+  } else if (castState === 'burst') {
+    // explosive burst on first frame
+    if (castTimer - dt <= 0) {
+      for (let i = 0; i < 130; i++) {
+        const dir = new THREE.Vector3(
+          Math.random() - 0.5, Math.random() - 0.3, Math.random() - 0.5
+        ).normalize().multiplyScalar(2 + Math.random() * 3.5);
+        spawnParticle(orbWorldPos, {
+          vel: dir, gravity: -1.2,
+          maxLife: 0.8 + Math.random() * 0.9,
+          size: 0.8 + Math.random() * 1.4,
+          color: Math.random() < 0.2 ? COLOR_WHITE : (Math.random() < 0.6 ? COLOR_CYAN : COLOR_PURPLE)
+        });
+      }
+    }
+    orbMat.emissiveIntensity = 6 - castTimer * 10;
+    orbLight.intensity = 9 - castTimer * 16;
+    circle.material.opacity = 0.9 - castTimer * 1.4;
+    circle.scale.setScalar(1 + castTimer * 1.6);
+
+    if (castTimer >= 0.45) { castState = 'recover'; castTimer = 0; }
+
+  } else if (castState === 'recover') {
+    const k = Math.min(castTimer / 0.8, 1);
+    const e = easeOutCubic(k);
+    rightArm.rotation.z = THREE.MathUtils.lerp(CAST_ARM_Z, BASE_ARM_Z, e);
+    rightArm.rotation.x = THREE.MathUtils.lerp(CAST_ARM_X, BASE_ARM_X, e);
+    orbMat.emissiveIntensity = THREE.MathUtils.lerp(orbMat.emissiveIntensity, 1.4, dt * 5);
+    orbLight.intensity = THREE.MathUtils.lerp(orbLight.intensity, 1.6, dt * 5);
+    glowSprite.scale.setScalar(THREE.MathUtils.lerp(glowSprite.scale.x, 1.1, dt * 5));
+    circle.material.opacity = THREE.MathUtils.lerp(circle.material.opacity, 0.25, dt * 4);
+    circle.scale.setScalar(THREE.MathUtils.lerp(circle.scale.x, 1, dt * 4));
+
+    if (k >= 1) { castState = 'idle'; }
+  }
+}
+
+/* ============================================================
+   Idle ambient particles (gentle sparkles around the orb)
+============================================================ */
+let ambientAcc = 0;
+function ambientSparkles(dt) {
+  ambientAcc += dt;
+  if (ambientAcc > 0.12 && castState === 'idle') {
+    ambientAcc = 0;
+    const off = new THREE.Vector3(
+      (Math.random() - 0.5) * 0.3,
+      (Math.random() - 0.5) * 0.3,
+      (Math.random() - 0.5) * 0.3
+    );
+    spawnParticle(orbWorldPos.clone().add(off), {
+      speed: 0.15, gravity: 0.25, maxLife: 1.2, size: 0.45
+    });
+  }
+}
+
+/* ============================================================
+   Simple drag-to-orbit camera (no external deps)
+============================================================ */
+let yaw = 0, pitch = 0.25, dist = 7;
+let dragging = false, px = 0, py = 0;
+
+renderer.domElement.addEventListener('pointerdown', e => { dragging = true; px = e.clientX; py = e.clientY; });
+addEventListener('pointerup', () => dragging = false);
+addEventListener('pointermove', e => {
+  if (!dragging) return;
+  yaw -= (e.clientX - px) * 0.005;
+  pitch = THREE.MathUtils.clamp(pitch + (e.clientY - py) * 0.004, -0.1, 1.2);
+  px = e.clientX; py = e.clientY;
+});
+addEventListener('wheel', e => {
+  dist = THREE.MathUtils.clamp(dist + e.deltaY * 0.005, 3.5, 14);
+}, { passive: true });
+
+function updateCamera() {
+  const target = new THREE.Vector3(0, 1.4, 0);
+  camera.position.set(
+    target.x + Math.sin(yaw) * Math.cos(pitch) * dist,
+    target.y + Math.sin(pitch) * dist,
+    target.z + Math.cos(yaw) * Math.cos(pitch) * dist
+  );
+  camera.lookAt(target);
+}
+
+/* ============================================================
+   Animation loop
+============================================================ */
+const clock = new THREE.Clock();
+
+function animate() {
+  requestAnimationFrame(animate);
+  const dt = Math.min(clock.getDelta(), 0.05);
+  const t = clock.elapsedTime;
+
+  // --- Idle breathing ---
+  const breath = Math.sin(t * 1.8);
+  torso.scale.set(1 + breath * 0.012, 1 + breath * 0.025, 1 + breath * 0.012);
+  torso.position.y = 1.05 + breath * 0.02;
+  head.rotation.x = Math.sin(t * 1.8 + 0.6) * 0.04;
+  head.rotation.y = Math.sin(t * 0.7) * 0.08;
+  hatTip.rotation.z = -0.85 + Math.sin(t * 2.2) * 0.1;
+
+  // --- Idle staff sway (only blended in when idle) ---
+  if (castState === 'idle') {
+    rightArm.rotation.z = BASE_ARM_Z + Math.sin(t * 1.4) * 0.05;
+    rightArm.rotation.x = Math.sin(t * 1.1) * 0.04;
+    leftArm.rotation.z = 0.25 + Math.sin(t * 1.4 + 1.2) * 0.04;
+  }
+  staff.rotation.y = t * 0.25; // orb prongs slowly rotate
+  orb.rotation.y = -t * 0.8;
+  orb.rotation.x = t * 0.5;
+
+  // whole mage subtle hover-sway
+  mage.rotation.y = Math.sin(t * 0.4) * 0.05;
+
+  // track orb world position for particles + light
+  orb.getWorldPosition(orbWorldPos);
+  orbLight.position.copy(orbWorldPos);
+
+  if (castState !== 'idle') updateCast(dt, t);
+  ambientSparkles(dt);
+  updateParticles(dt, t);
+
+  // magic circle gentle pulse
+  if (castState === 'idle') {
+    circle.material.opacity = 0.2 + Math.sin(t * 2) * 0.07;
+  }
+  circle.rotation.z = t * 0.3;
+
+  updateCamera();
+  renderer.render(scene, camera);
+}
+animate();
+
+/* ============================================================
+   Responsive resize
+============================================================ */
+addEventListener('resize', () => {
+  camera.aspect = innerWidth / innerHeight;
+  camera.updateProjectionMatrix();
+  renderer.setSize(innerWidth, innerHeight);
+});
+</script>
+</body>
+</html>
